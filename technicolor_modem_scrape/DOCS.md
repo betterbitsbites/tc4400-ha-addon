@@ -123,7 +123,8 @@ every `latency_interval` seconds and publishes, per `latency_window`:
 
 All values are also attributes of the *Status* sensor. ICMP needs raw sockets;
 if they aren't available the probe falls back to a TCP connect to
-`latency_tcp_port` and the attribute `method` shows `tcp`.
+`latency_tcp_port` and the attribute `method` shows `tcp`. With `auto` it
+checks every 5 minutes whether ICMP works again.
 
 With the default 10 s window each target writes about 9 values every 10 s to the
 recorder. For a smaller database use a larger window (e.g. 30 or 60 s).
