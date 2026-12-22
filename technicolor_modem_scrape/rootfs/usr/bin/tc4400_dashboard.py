@@ -58,6 +58,7 @@ POWER_TOPIC = "tc4400_scraper/power"
 RESTART_TOPIC = "tc4400_scraper/modem/restart"
 NONE_LABEL = "— none —"
 RESTART_COOLDOWN = 180           # seconds between two power cycles
+RESTART_ON_WAIT = 1800           # seconds to keep trying to switch the modem on again
 # integrations that switch through a cloud: after "off" the internet is gone and
 # "on" may never arrive, so the user gets a warning when choosing such a switch
 CLOUD_PLATFORMS = {"tuya", "smartlife", "sonoff", "ewelink", "meross_cloud", "smartthings",
@@ -532,32 +533,38 @@ def cmd_restart():
         log("Restarting modem: %s off for %d s" % (switch, off_seconds))
         notify(ha, "TC4400: restarting modem",
                "Switching **%s** off for %d s. The internet will be down for a few minutes." % (switch, off_seconds))
-        ha.call("call_service", domain=switch.split(".")[0], service="turn_off", target={"entity_id": switch})
-        for _ in range(10):
-            time.sleep(1)
-            s = get_state(ha, switch)
-            if s and s.get("state") == "off":
-                break
-        else:
-            log("%s did not report 'off' - switching it on again anyway" % switch)
+        # from here on the modem may be off: whatever fails, go on to switching it on
+        try:
+            ha.call("call_service", domain=switch.split(".")[0], service="turn_off", target={"entity_id": switch})
+            for _ in range(10):
+                time.sleep(1)
+                s = get_state(ha, switch)
+                if s and s.get("state") == "off":
+                    break
+            else:
+                log("%s did not report 'off' - switching it on again anyway" % switch)
+        except Exception as e:
+            log("error while switching %s off: %s - switching it on again anyway" % (switch, e))
         time.sleep(max(0, off_seconds - 1))
     finally:
-        ha.ws.close()
+        close_quietly(ha)
 
-    # switch on, with retries and a fresh connection each time
-    ok, last_error = False, ""
-    for attempt in range(1, 7):
+    # switch on, with retries and a fresh connection each time. Keeps trying for up
+    # to RESTART_ON_WAIT: if Home Assistant is restarting, it can take minutes until
+    # it is reachable again and the switch has been set up.
+    last_error, warned, attempt = "", False, 0
+    deadline = time.monotonic() + RESTART_ON_WAIT
+    while time.monotonic() < deadline:
+        attempt += 1
+        ha = None
         try:
             ha = connect()
-            try:
-                ha.call("call_service", domain=switch.split(".")[0], service="turn_on", target={"entity_id": switch})
-                for _ in range(15):
-                    time.sleep(1)
-                    s = get_state(ha, switch)
-                    if s and s.get("state") == "on":
-                        ok = True
-                        break
-                if ok:
+            ha.call("call_service", domain=switch.split(".")[0], service="turn_on", target={"entity_id": switch})
+            s = None
+            for _ in range(15):
+                time.sleep(1)
+                s = get_state(ha, switch)
+                if s and s.get("state") == "on":
                     log("%s is on again - the modem needs 2-5 minutes to resync" % switch)
                     notify(ha, "TC4400: modem restarted",
                            "**%s** is on again. The modem needs about 2-5 minutes to resync." % switch)
@@ -568,20 +575,41 @@ def cmd_restart():
                     except Exception:
                         pass
                     return
-                last_error = "state is still '%s'" % (s or {}).get("state")
-            finally:
-                ha.ws.close()
+            last_error = "state is still '%s'" % (s or {}).get("state")
         except Exception as e:
             last_error = str(e)
-        log("switching %s on failed (attempt %d/6): %s" % (switch, attempt, last_error))
+        finally:
+            close_quietly(ha)
+        log("switching %s on failed (attempt %d): %s" % (switch, attempt, last_error))
+        if attempt >= 6 and not warned:
+            warned = notify_still_off(switch, last_error)
         time.sleep(10)
-    ha = connect()
-    try:
-        notify(ha, "TC4400: MODEM IS STILL OFF",
-               "Could not switch **%s** on again (%s). Switch it on manually!" % (switch, last_error))
-    finally:
-        ha.ws.close()
+    notify_still_off(switch, last_error)
     raise RuntimeError("could not switch %s on again: %s" % (switch, last_error))
+
+
+def close_quietly(ha):
+    """Close the connection; it may be missing or already broken."""
+    try:
+        if ha:
+            ha.ws.close()
+    except Exception:
+        pass
+
+
+def notify_still_off(switch, error):
+    """Warn that the modem is off. Returns False if Home Assistant isn't reachable."""
+    ha = None
+    try:
+        ha = connect()
+        notify(ha, "TC4400: MODEM IS STILL OFF",
+               "Could not switch **%s** on again (%s). Switch it on manually!" % (switch, error))
+        return True
+    except Exception as e:
+        log("could not send the 'modem is still off' notification: %s" % e)
+        return False
+    finally:
+        close_quietly(ha)
 
 
 def iso(ts):
