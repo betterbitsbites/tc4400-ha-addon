@@ -2,6 +2,21 @@
 
 All notable changes to this app (add-on) are documented here.
 
+## 1.10.1 — 2026-12-23
+
+### Fixed
+- **Restart Modem** could leave the modem switched off when the connection to
+  Home Assistant broke right after switching off. The app now always goes on to
+  switching it on and keeps trying for up to 30 minutes (e.g. while Home
+  Assistant restarts).
+- Background services (buttons and selects, latency probe, dashboard list) ended
+  at their first error, e.g. when the MQTT broker restarted, and only came back
+  after restarting the app. They now retry as intended.
+- Latency probe: with `latency_method: auto`, an internet outage could switch
+  the probe from ICMP to TCP for good, so later values were not comparable. It
+  now keeps ICMP while the line is down, and checks every 5 minutes whether it
+  can return from TCP to ICMP.
+
 ## 1.10.0 — 2026-11-12
 
 ### Added

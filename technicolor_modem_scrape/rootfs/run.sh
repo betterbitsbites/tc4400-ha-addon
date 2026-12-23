@@ -5,6 +5,10 @@
 # based on scripts by mmiller7. License: CC-BY-NC-SA 4.0
 # Home Assistant add-on entrypoint: read options, find MQTT, scrape in a loop.
 
+# bashio turns on errexit, which would end the background loops below at the
+# first failed command instead of letting them retry. Errors are handled here.
+set +o errexit
+
 export MODEM_URL="$(bashio::config 'modem_url')"
 export MODEM_USERNAME="$(bashio::config 'modem_username')"
 export MODEM_PASSWORD="$(bashio::config 'modem_password')"

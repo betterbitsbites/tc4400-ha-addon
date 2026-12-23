@@ -37,6 +37,7 @@ from collections import deque
 OPTIONS_FILE = "/data/options.json"
 BASE_SPAN = 15 * 60          # seconds of history for the base latency
 DISCOVERY_REFRESH = 3600     # re-publish discovery configs every hour
+ICMP_RETRY = 300             # seconds between attempts to return from TCP to ICMP (auto)
 RESET_AFTER = 30             # seconds of total loss before the probe is recreated
 
 
@@ -165,6 +166,9 @@ def make_probe(ip, method, port):
             p = IcmpProbe(ip)
             if method == "icmp" or any(p.probe(2.0) is not None for _ in range(3)):
                 return p
+            tcp = TcpProbe(ip, port)
+            if tcp.probe(2.0) is None:
+                return p   # nothing gets through (line down), says nothing about ICMP
             p.close()
             log("%s: no ICMP reply, falling back to TCP port %d" % (ip, port))
         except PermissionError:
@@ -172,6 +176,21 @@ def make_probe(ip, method, port):
                 raise
             log("%s: ICMP not permitted, using TCP port %d" % (ip, port))
     return TcpProbe(ip, port)
+
+
+def back_to_icmp(ip):
+    """An ICMP probe if the target answers ICMP (again), else None."""
+    try:
+        p = IcmpProbe(ip)
+    except OSError:
+        return None
+    try:
+        if p.probe(1.0) is not None:
+            return p
+    except OSError:
+        pass
+    p.close()
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -313,12 +332,22 @@ class Target(threading.Thread):
         next_publish = time.monotonic() + s["window"]
         next_discovery = 0
         last_ok = time.monotonic()
+        next_icmp = last_ok + ICMP_RETRY
         down_since = None
         while True:
             t0 = time.monotonic()
             if t0 >= next_discovery:
                 publish_discovery(self.mqtt, self.prefix, self.name_, self.topic, s["window"])
                 next_discovery = t0 + DISCOVERY_REFRESH
+            if s["method"] == "auto" and probe.name == "tcp" and t0 >= next_icmp:
+                icmp = back_to_icmp(ip)
+                if icmp:
+                    log("%s: ICMP works again, switching back from TCP" % self.name_)
+                    probe.close()
+                    probe = icmp
+                    history.clear()  # TCP times would distort the base latency
+                next_icmp = t0 + ICMP_RETRY
+                t0 = time.monotonic()
             try:
                 rtt = probe.probe(timeout)
             except OSError as e:
@@ -342,7 +371,11 @@ class Target(threading.Thread):
                     log("%s: no reply for %d s via %s%s - recreating the probe" % (
                         self.name_, t0 - last_ok, probe.name, hint))
                 probe.close()
+                old_method = probe.name
                 ip, probe = self.setup()
+                if probe.name != old_method:
+                    history.clear()
+                    next_icmp = time.monotonic() + ICMP_RETRY
                 last_ok = t0  # next reset at the earliest after another RESET_AFTER seconds
             while history and history[0][0] < t0 - BASE_SPAN:
                 history.popleft()
