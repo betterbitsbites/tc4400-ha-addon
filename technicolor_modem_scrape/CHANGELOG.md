@@ -2,7 +2,7 @@
 
 All notable changes to this app (add-on) are documented here.
 
-## 1.10.1 — unreleased
+## 1.10.1 — 2026-12-23
 
 ### Fixed
 - **Restart Modem** could leave the modem switched off when the connection to
